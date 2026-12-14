@@ -1,9 +1,6 @@
 [![Stand With Ukraine](https://raw.githubusercontent.com/vshymanskyy/StandWithUkraine/main/banner-direct-single.svg)](https://stand-with-ukraine.pp.ua)
 
-[![GitHub license](https://img.shields.io/github/license/leits/MeetingBar.svg)](https://github.com/leits/MeetingBar/blob/master/LICENSE)
-[![Translation state](https://hosted.weblate.org/widgets/meetingbar/-/app/svg-badge.svg)](https://hosted.weblate.org/engage/meetingbar/)
-[![Github all releases](https://img.shields.io/github/downloads/leits/MeetingBar/total.svg)](https://github.com/leits/MeetingBar/releases/)
-[![Made in Ukraine](https://img.shields.io/badge/made_in-ukraine-ffd700.svg?labelColor=0057b7)](https://stand-with-ukraine.pp.ua)
+[![GitHub license](https://img.shields.io/github/license/leits/MeetingBar.svg)](LICENSE)
 
 **MeetingBar** is a lightweight macOS menu-bar app that shows your current or next calendar meeting and lets you join it in one click.
 
@@ -11,31 +8,29 @@ It keeps meetings visible in the status bar, detects meeting links from calendar
 
 MeetingBar is free, open source, and privacy-respecting.
 
+> **This fork is a Rust rewrite** of [leits/MeetingBar](https://github.com/leits/MeetingBar). It keeps the original's meeting features, imports its preferences and works with its Raycast commands. It is English-only, and has no Shortcuts (App Intents) actions, in-app purchases or onboarding screens. It reads Google Calendar through *your own* Google Cloud OAuth client, and shows a small dot in the menu bar when there are no upcoming events.
+
 <img src="https://github.com/leits/MeetingBar/blob/master/screenshot.png" width="700">
-
-<a href="https://www.producthunt.com/posts/meetingbar?utm_source=badge-featured&utm_medium=badge&utm_souce=badge-meetingbar" target="_blank"><img src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=203807&theme=light" alt="MeetingBar - Join your next meeting from your menu bar | Product Hunt Embed" style="width: 250px; height: 54px;" width="250px" height="54px" /></a>
-
-[![Download on the Mac App Store](mas_badge.png)](https://apps.apple.com/us/app/id1532419400)
-
-<a href="https://www.buymeacoffee.com/meetingbar" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" style="height: 60px !important;width: 217px !important;" ></a>
 
 ## Install
 
-MeetingBar requires **macOS 12.0 or later**.
+MeetingBar requires **macOS 14 or later** and a [Rust toolchain](https://rustup.rs).
 
-### Mac App Store
+1. **Google Calendar (optional).** In the [Google Cloud console](https://console.cloud.google.com), create a project, enable the *Google Calendar API*, configure the OAuth consent screen (External; scopes `openid`, `email`, `calendar.calendarlist.readonly`, `calendar.events.readonly`), and create an OAuth client of type **Desktop app**. Save it as `secrets/google_oauth_client.json`:
 
-Download MeetingBar from the [Mac App Store](https://apps.apple.com/us/app/id1532419400).
+   ```json
+   { "client_id": "….apps.googleusercontent.com", "client_secret": "…" }
+   ```
 
-### Homebrew
+   The file is gitignored and embedded at build time. Without it, the app still works with macOS Calendar.
 
-```bash
-brew install --cask meetingbar
-```
+2. **Build and install:**
 
-### Manual download
+   ```bash
+   make install   # builds MeetingBar.app and installs it in /Applications
+   ```
 
-Download the latest DMG from the [releases page](https://github.com/leits/MeetingBar/releases/latest/download/MeetingBar.dmg).
+   The app is ad-hoc signed. The first time it launches, it imports the Swift app's preferences if `~/Library/Application Support/MeetingBar/legacy-preferences.plist` exists. Export them with `defaults export leits.MeetingBar <that path>`.
 
 ## Calendar providers
 
@@ -44,7 +39,7 @@ MeetingBar works with:
 * **macOS Calendar**: use any calendar account synchronized with Calendar.app, including iCloud, Google, Exchange, Office 365, Yahoo, AOL, and others.
 * **Google Calendar**: connect Google Calendar directly from MeetingBar.
 
-After installation, open MeetingBar and go through onboarding to choose your calendar source and preferences.
+After installation, MeetingBar opens Preferences so you can choose your calendar source and calendars.
 
 ## Features
 
@@ -75,7 +70,7 @@ After installation, open MeetingBar and go through onboarding to choose your cal
 
 * Bookmark recurring meetings and access them quickly.
 * Launch MeetingBar automatically at login.
-* Use Shortcuts and AppleScript integrations.
+* Automate with `meetingbar://` URLs (`join`, `create-meeting`, `open-clipboard`, `dismiss`, `toggle-title`, `refresh`, `preferences`) and AppleScript.
 * Run custom AppleScript, for example to pause music when joining a meeting.
 
 ## Supported meeting services
@@ -88,9 +83,7 @@ See the [full supported services list](https://github.com/leits/MeetingBar/discu
 
 ## Privacy
 
-MeetingBar does not collect personal data.
-
-Calendar data is used by the app to show your meetings, detect meeting links, and open the correct meeting action.
+MeetingBar has no server and collects no data. Calendar data stays on your Mac. See [PRIVACY.md](PRIVACY.md).
 
 ## Troubleshooting
 
@@ -108,13 +101,9 @@ Useful details for bug reports:
 * Whether manual refresh changes the behavior
 * Screenshots or logs when available
 
-## Release history
-
-Read the [GitHub Releases](https://github.com/leits/MeetingBar/releases) for version highlights, fixes and contributor credits. The app also provides a short **What's New** summary for major updates.
-
 ## Third-party integrations
 
-* [Raycast commands](https://github.com/raycast/script-commands/tree/master/commands#meetingbar)
+* [Raycast commands](https://github.com/raycast/script-commands/tree/master/commands#meetingbar): Join Meeting and Create Meeting work unchanged.
 
 ## Contributing
 
@@ -122,23 +111,8 @@ MeetingBar is open source and welcomes focused fixes, meeting service integratio
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
 
-## Support the project
-
-MeetingBar is free and community-supported.
-
-You can support development through [Patreon](https://www.patreon.com/meetingbar), in-app purchases, or [Buy Me a Coffee](https://www.buymeacoffee.com/meetingbar).
-
 ## Credits
 
-MeetingBar is stable and in active development by [leits](https://github.com/leits). Written in Swift 6.
-
-MeetingBar also uses these resources:
-
-* [KeyboardShortcuts](https://github.com/sindresorhus/KeyboardShortcuts) for managing global keyboard shortcuts
-* [Defaults](https://github.com/sindresorhus/Defaults) for managing user settings
-* [LaunchAtLogin](https://github.com/sindresorhus/LaunchAtLogin) for launch-at-login integration
-* [AppAuth-iOS](https://github.com/openid/AppAuth-iOS) for Google Calendar OAuth
+MeetingBar was created by [leits](https://github.com/leits) (Andrii Leitsius) in Swift. This fork rewrites it in Rust with [objc2](https://github.com/madsmtm/objc2) for AppKit, EventKit and UserNotifications, [ureq](https://github.com/algesten/ureq) for HTTP and [chrono](https://github.com/chronotope/chrono) for time.
 
 App logo made by [Miroslav Rajkovic](https://www.rajkovic.co/).
-
-If you encounter any bugs or have a feature request, [open an issue](https://github.com/leits/MeetingBar/issues/new).

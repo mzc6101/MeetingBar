@@ -1,0 +1,17 @@
+[package]
+name = "meetingbar-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure, platform-independent MeetingBar logic: models, settings, link detection, selection, presentation, notification planning and the Google Calendar client."
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+regex.workspace = true
+ureq = "3"
+sha2 = "0.11.3"
+base64 = "0.23.1"
+getrandom = "0.4.4"

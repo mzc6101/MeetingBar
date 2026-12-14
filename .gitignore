@@ -1,22 +1,11 @@
-# MacOS generated files
+# macOS
 .DS_Store
-.DS_Store?
 
-# Development Team override
-XCConfig/DevTeamOverride.xcconfig
+# Rust build output (also holds the staged app bundle)
+/target/
 
-# XCode generated files
-MeetingBar.xcodeproj/project.xcworkspace/xcuserdata/*
-MeetingBar.xcodeproj/xcuserdata/*
-MeetingBar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/*
-!MeetingBar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
-
-Archive/*
-build
-
-# SwiftPM hostless test build artifacts (created by `make test-logic`)
-.build/
-.swiftpm/
+# OAuth client of your own GCP project (see README)
+/secrets/
 
 # AI agent local state
 .claude/

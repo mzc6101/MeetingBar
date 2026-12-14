@@ -6,7 +6,7 @@ This document provides long-lived product and engineering context for people and
 
 ## Product
 
-[MeetingBar](https://github.com/leits/MeetingBar) is a free, open-source macOS menu-bar app that shows a user's current or next calendar meeting and provides quick ways to join, inspect, or prepare for it. It reads Apple Calendar through EventKit and Google Calendar through a direct integration. The app also supports meeting-service links, reminders, shortcuts, and automation.
+[MeetingBar](https://github.com/leits/MeetingBar) is a free, open-source macOS menu-bar app that shows a user's current or next calendar meeting and provides quick ways to join, inspect, or prepare for it. It reads Apple Calendar through EventKit and Google Calendar through a direct integration. This fork is a Rust rewrite of the Swift app. The app also supports meeting-service links, reminders, shortcuts, and automation.
 
 ### Core promise: a trustworthy meeting entrypoint
 
@@ -31,31 +31,31 @@ The primary maintainer is Andrii Leitsius. Development and review time are limit
 
 ## Engineering map
 
-MeetingBar uses Swift, AppKit for the macOS status bar, SwiftUI for application screens, EventKit, and a direct Google Calendar integration. The main app is built with Xcode. `Package.swift` defines a separate hostless `MeetingBarLogic` testable module for pure policies.
+MeetingBar is written in Rust: a Cargo workspace with two crates.
+
+- `core/` (`meetingbar-core`) holds every decision: models, settings, Google Calendar (OAuth and API), meeting-link detection and opening plans, filtering, selection, status-bar presentation, menu model and notification planning. It has no AppKit dependency and is covered by unit tests.
+- `app/` (`meetingbar`, binary `MeetingBar`) is the macOS shell. It renders `core`'s decisions with AppKit through `objc2`, and performs the side effects: EventKit, notifications, opening URLs, AppleScript, hotkeys, launch at login and persistence.
 
 The following is an orientation map, **not** a substitute for reading the current code:
 
 | Area | Current seams | Responsibility |
 | --- | --- | --- |
-| Lifecycle and OS wiring | `MeetingBar/App/AppDelegate.swift`, `LifecycleObserver.swift`, `WindowCoordinator.swift` | App initialization, lifecycle, system events and windows. |
-| Application state and action routing | `MeetingBar/App/AppModel.swift` (`AppState`, `AppAction`, `AppEnvironment`) | UI actions, observable state, injected side-effect boundaries and workflow coordination. |
-| Calendar providers | `MeetingBar/Calendar/EventStore.swift`, `CalendarRepository.swift`, `Providers/` | Provider-neutral calendar access with EventKit and Google-specific adapters. |
-| Refresh and health | `MeetingBar/Calendar/CalendarSync.swift`, `ProviderHealth.swift` | Refresh orchestration, provider switching, cancellation, last-good data and error/permission state. |
-| Event selection/filtering | `MeetingBar/Calendar/EventSelection.swift`, `EventFiltering.swift`, `+MeetingBar` adapters | Pure choices about which events are eligible and which one to display/join. |
-| Event representation | `MeetingBar/Calendar/MBEvent.swift`, `MBEvent+MeetingBar.swift`, `MBCalendar.swift` | Normalized data from different providers and app-specific mappings. |
-| Meeting links and opening | `MeetingBar/Meetings/MeetingLinkDetector.swift`, `MeetingProvider.swift`, `MeetingOpener.swift` | Detect, rank and normalize candidates; execute meeting-opening actions separately. |
-| Notifications and timed actions | `MeetingBar/Notifications/NotificationPlanner.swift`, `NotificationScheduler.swift`, `NotificationActionRunner.swift` | Plan notifications, reconcile OS requests and own delayed/fullscreen/auto-join/script actions. |
-| Status bar and menu | `MeetingBar/UI/StatusBar/StatusBarPresentation.swift`, `StatusBarItemController.swift`, `StatusBarStackedTitleView.swift`, `MenuBuilder.swift` | Compute presentation separately from AppKit rendering and native interaction. |
-| Settings | `MeetingBar/Settings/AppSettings.swift`, `Extensions/DefaultsKeys.swift` | Persistent preferences and explicit snapshots for policies/workflows. |
+| Lifecycle and OS wiring | `app/src/main.rs`, `delegate.rs` | NSApplication, the one Objective-C delegate class, timers, wake/clock observers, `meetingbar://` URLs. |
+| Application state and actions | `app/src/app.rs` (`App`) | Settings, last-good events, provider health, refresh generations, menu actions and joins. |
+| Calendar providers | `core/src/google/`, `app/src/google.rs`, `app/src/eventkit.rs` | Google OAuth (loopback + PKCE) and paged API; EventKit reads; mapping to `RawEvent`/`Event`. |
+| Event model | `core/src/model.rs` | Normalized events, calendars, attendees, provider health. |
+| Selection and filtering | `core/src/filtering.rs`, `selection.rs` | Which events are shown, and which one is current/next. |
+| Meeting links and opening | `core/src/links/` (detection, services, `opening.rs`), `app/src/open.rs` | Detect and rank links; decide an `OpenPlan`; the app executes it. |
+| Notifications and timed actions | `core/src/notify_plan.rs`, `actions.rs`, `app/src/notify.rs`, `fullscreen.rs`, `scripts.rs` | Deterministic plans; reconcile OS requests; fullscreen, auto-join and script actions. |
+| Status bar and menu | `core/src/presentation.rs`, `menu_model/`, `app/src/statusbar.rs`, `menu.rs` | Presentation and menu as data; AppKit rendering 1:1. |
+| Settings and storage | `core/src/settings.rs`, `app/src/store.rs`, `prefs.rs` | Preferences with Swift-compatible values, JSON persistence, one-time import of the Swift app's preferences, the Preferences window. |
 
 ### Architectural conventions
 
-- **UI triggers actions; `AppModel` coordinates; feature owners manage workflows; pure policies decide; adapters perform OS and network effects.**
-- Preserve the existing *policy + `+MeetingBar` adapter* pattern where it is useful: decisions depend on explicit inputs such as `settings` and `now`, while app-specific mappings and `Defaults` reads live at boundaries.
-- Keep policies free of direct dependencies on AppKit, EventKit, UserNotifications, Google networking, Keychain, AppleScript, and persistent settings.
-- Avoid treating `Defaults` as implicit dependency injection or a general-purpose event bus. Do not add a broad settings abstraction where the existing snapshot pattern suffices.
-- Every recurring/delayed asynchronous workflow needs a clear owner and cancellation path. Check stale-result protection when providers or settings change.
-- Do not introduce a new abstraction or coordinator merely to follow a pattern; it must isolate a decision, an integration, or an owned workflow.
+- **UI triggers actions; `App` coordinates; `core` decides; the `app` modules perform OS and network effects.**
+- `core` functions take explicit inputs (`&Settings`, `now`, a time zone) and return data. Keep AppKit, EventKit, notifications, Keychain, AppleScript and file I/O out of `core`.
+- The app is single-threaded on the main thread; background work (Google fetches, sign-in, opening apps) posts results back with `util::on_main`, and stale refresh results are dropped by generation.
+- Do not introduce a new abstraction merely to follow a pattern; it must isolate a decision, an integration, or an owned workflow.
 
 ## High-risk behavior and regression boundaries
 
@@ -81,16 +81,15 @@ The status item must remain useful under long titles, small available menu-bar w
 
 ### Compatibility-sensitive changes
 
-Treat settings migrations, localization keys, automation/AppleScript contracts, URL schemes, dependencies, `Info.plist`, entitlements, Xcode project configuration, signing and installation behavior as high-risk even if a change looks small.
+Treat settings migrations, the menu titles Raycast's scripts click ("Join current event meeting", "Join next event meeting", "Create meeting"), automation/AppleScript contracts, URL schemes, dependencies, `app/bundle/Info.plist`, signing and installation behavior as high-risk even if a change looks small.
 
 ## Testing approach
 
 | Test layer | Location / command | Best for |
 | --- | --- | --- |
-| Hostless unit tests | `MeetingBarLogicTests/`; `make test-logic` | Pure filtering/selection, URL handling, provider policies, planning and presentation decisions. |
-| App-hosted tests | `MeetingBarTests/`; `make test-app` | State/action wiring, provider adapters, fakes for refresh and notification sinks, menu construction, AppKit behavior, migrations. |
-| Combined verification | `make test` | Both suites; also run targeted commands from `Makefile` and CI for the affected files. |
-| Manual macOS checks | Relevant behavior on a real Mac | Real calendar permissions/OAuth, installed native meeting apps, status item visibility, accessibility and signed distribution behavior. |
+| Unit tests | `#[cfg(test)]` modules in `core/src/`; `cargo test -p meetingbar-core` | Filtering/selection, link detection and opening, Google parsing and OAuth policies, planning, presentation and menu decisions. |
+| App tests | `app/src/`; `cargo test -p meetingbar` | Settings import from the Swift app. |
+| Manual macOS checks | `scripts/install.sh`, then use the app | Real calendar permissions/OAuth, installed meeting apps, status item, Raycast scripts, accessibility. |
 
 - Default to deterministic tests with fixture data, fake providers/sinks and fixed time. Avoid network-dependent or real-calendar tests as routine CI coverage.
 - Put a rule's edge cases in the lowest level that can exercise them accurately. Add a smaller number of integration tests to verify wiring and state propagation; do not duplicate whole matrices at every layer.
@@ -113,8 +112,9 @@ Contributor feedback should be clear and specific, respectful without unnecessar
 ## Reference documents
 
 - [README](README.md) — product overview and user installation.
-- [Architecture](https://github.com/leits/MeetingBar/blob/master/docs/ARCHITECTURE.md) — detailed current component map, ownership and integration flows.
-- [Contributing](https://github.com/leits/MeetingBar/blob/master/CONTRIBUTING.md) — contributor setup and validation.
+- [Architecture](docs/ARCHITECTURE.md) — detailed current component map, ownership and integration flows.
+- [Testing](docs/TESTING.md) — what to run for which change.
+- [Contributing](CONTRIBUTING.md) — contributor setup and validation.
 - [Makefile](Makefile) and [CI workflows](.github/workflows) — executable validation definitions.
 - [GitHub Releases](https://github.com/leits/MeetingBar/releases) — published version notes; check relevant tags/branches rather than assuming a particular release state.
 
