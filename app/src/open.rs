@@ -4,7 +4,7 @@
 use std::process::Command;
 
 use chrono::Local;
-use objc2_app_kit::NSWorkspace;
+use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 
 use meetingbar_core::links::{AppLocator, OpenPlan, OpenStep};
 use meetingbar_core::model::Event;
@@ -24,6 +24,22 @@ impl AppLocator for Apps {
 pub fn app_path(bundle_id: &str) -> Option<String> {
     let url = NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&util::ns(bundle_id))?;
     url.path().map(|p| p.to_string())
+}
+
+/// The process of a running app, matching `bundle_id` or, for a helper
+/// such as `com.example.App.helper`, the app it belongs to.
+pub fn running_pid(bundle_id: &str) -> Option<i32> {
+    let mut id = bundle_id;
+    loop {
+        let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&util::ns(id));
+        if let Some(app) = apps.iter().next() {
+            return Some(app.processIdentifier());
+        }
+        id = &id[..id.rfind('.')?];
+        if !id.contains('.') {
+            return None;
+        }
+    }
 }
 
 /// Tries each step until one works, off the main thread (launching apps can

@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "MeetingBar for Google Meet",
+  "version": "1.0",
+  "description": "Tells the MeetingBar app when you mute or turn off your camera in a Google Meet call.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1SFezQdWUXf3Wjov420ZvSC0LagA8Wgithik1pRRVKcje9cJqjwCvyTEcbUy6fj+HRxANivrfQNyRq8DQMb63OBnasfuW5WgFwZSWvzAULRuom009QfK1tb97FrGtcDizmejuh2uCIu7Sptm/3NwuWstmZ8BesguTFvJbdtzr3PRND02EDeFWG5nxpQavmmU9s51d58ipiZAmVKHhxoO9qdp7XKzhh3hWIU9RenuQuo0Enzr7MhyL55Fu/rW/pj4Od5fRLDjzHKZBgW0yzvgdRrCfU5t/lU1rGzvlRErHKOroHJokmxZMwR0PQb6NT0NP0W0RrTCHLuIKfz2sYp19wIDAQAB",
+  "permissions": ["nativeMessaging"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    { "matches": ["https://meet.google.com/*"], "js": ["content.js"], "run_at": "document_idle" }
+  ]
+}

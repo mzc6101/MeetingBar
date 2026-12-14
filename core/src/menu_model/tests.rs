@@ -82,6 +82,8 @@ fn menu_with(events: &[Event], next: Option<&Event>, settings: &Settings, health
         provider: Provider::AppleCalendar,
         now: now(),
         fantastical_installed: false,
+        activity: Default::default(),
+        granola_installed: false,
     };
     build(&input, &tz())
 }
@@ -370,6 +372,8 @@ fn timeline_clips_events_to_the_day() {
         provider: Provider::AppleCalendar,
         now: late_now,
         fantastical_installed: false,
+        activity: Default::default(),
+        granola_installed: false,
     };
     let items = build(&input, &tz());
     let segment = &timeline(&items).unwrap().segments[0];
@@ -755,6 +759,8 @@ fn details_offer_fantastical_when_installed() {
         provider: Provider::AppleCalendar,
         now: now(),
         fantastical_installed: true,
+        activity: Default::default(),
+        granola_installed: false,
     };
     let items = build(&input, &tz());
     let row = rows(&items).into_iter().find(|r| r.submenu.is_some() && r.time.is_some()).unwrap();
@@ -984,3 +990,74 @@ fn raycast_items_are_top_level_with_exact_titles() {
         assert!(!top_level(&items, "Join next event meeting") && !top_level(&items, "Join current event meeting"));
     }
 }
+
+// Granola and back-to-back ---------------------------------------------------------
+
+fn input_with<'a>(events: &'a [Event], next: Option<&'a Event>, settings: &'a Settings, health: &'a ProviderHealth, activity: crate::activity::Activity, granola: bool) -> MenuInput<'a> {
+    MenuInput {
+        events,
+        next_event: next,
+        settings,
+        health,
+        provider: Provider::AppleCalendar,
+        now: now(),
+        fantastical_installed: false,
+        activity,
+        granola_installed: granola,
+    }
+}
+
+#[test]
+fn granola_row_follows_calls_meetings_and_recording() {
+    use crate::activity::{Activity, Call, CallKind};
+    let (s, health) = (settings(), ProviderHealth::success(now()));
+    let on_now = with_link(event("on", -10, 30));
+    let later = with_link(event("later", 60, 90));
+    let call = Activity { call: Some(Call { kind: CallKind::Audio, muted: None, scheduled: false }), recording: false };
+    let titles_for = |next: Option<&Event>, activity: Activity, granola: bool| {
+        let events: Vec<Event> = next.into_iter().cloned().collect();
+        titles(&build(&input_with(&events, next, &s, &health, activity, granola), &tz()))
+    };
+    let has = |t: &[String], title: &str| t.iter().any(|x| x == title);
+
+    assert!(has(&titles_for(Some(&on_now), Activity::default(), true), "Record with Granola"));
+    assert!(has(&titles_for(None, call, true), "Record with Granola"));
+    assert!(!has(&titles_for(Some(&later), Activity::default(), true), "Record with Granola"));
+    assert!(!has(&titles_for(Some(&on_now), call, false), "Record with Granola"));
+    let recording = titles_for(None, Activity { recording: true, ..Activity::default() }, true);
+    assert!(has(&recording, "Recording in Granola — Open notes") && !has(&recording, "Record with Granola"));
+}
+
+#[test]
+fn following_menu_shows_the_next_meeting_and_its_gap() {
+    let (s, health) = (settings(), ProviderHealth::success(now()));
+    let mut shown = event("shown", -10, 30); // minutes
+    shown.title = "Weekly sync".into();
+    let mut next = with_link(event("next", 33, 63)); // 3 min after `shown` ends
+    next.title = "Design review".into();
+    let events = [shown.clone(), next.clone()];
+    let input = input_with(&events, Some(&shown), &s, &health, Default::default(), false);
+    let items = following_menu(&input, Then::AfterEvent { shown: &shown, next: &next }, &tz());
+    let t = titles(&items);
+    assert_eq!(t[0], "Right after Weekly sync");
+    assert!(t[1].ends_with("Design review"), "{t:?}");
+    // Counted from a minute early, like the status bar's "in 34m".
+    assert_eq!(t[2], "in 34m · starts 3 min after this one ends");
+    assert!(find_action(&items, &MenuAction::JoinEvent { event_id: "next".into() }).is_some());
+    assert_eq!(t.last().unwrap(), "Join Design review");
+}
+
+#[test]
+fn following_menu_after_an_unscheduled_call() {
+    let (s, health) = (settings(), ProviderHealth::success(now()));
+    let mut next = with_link(event("next", 12, 42)); // minutes
+    next.title = "Design review".into();
+    let events = [next.clone()];
+    let input = input_with(&events, Some(&next), &s, &health, Default::default(), false);
+    let t = titles(&following_menu(&input, Then::AfterCall { next: &next }, &tz()));
+    assert_eq!(t[0], "After this call");
+    assert!(t[1].ends_with("Design review"), "{t:?}");
+    assert_eq!(t[2], "in 13m");
+    assert_eq!(t.last().unwrap(), "Join Design review");
+}
+

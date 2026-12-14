@@ -40,39 +40,18 @@ fn skipped_as_next(appearance: ParticipationAppearance) -> bool {
 pub fn next_event<'a, Tz: TimeZone>(events: &'a [Event], settings: &Settings, now: Instant, tz: &Tz) -> Option<&'a Event> {
     let window_start = now + ENDED_GRACE;
     let window_end = fetch_range(settings, now, tz).1;
-    let include_personal = settings.personal_events_appearance == PastEventsAppearance::ShowActive;
-    let link_required = matches!(
-        settings.non_all_day_events,
-        NonAllDayEventsAppearance::ShowInactiveWithoutMeetingLink | NonAllDayEventsAppearance::HideWithoutMeetingLink
-    );
     let visibility = settings.ongoing_event_visibility;
 
     let mut candidates: Vec<&Event> = events
         .iter()
         .filter(|e| e.end > window_start && e.start < window_end)
-        .filter(|e| include_personal || !e.attendees.is_empty())
+        .filter(|e| can_be_next(e, settings))
         .collect();
     candidates.sort_by_key(|e| e.start); // stable: ties keep source order
 
     let mut selected: Option<&Event> = None;
     for event in candidates {
-        // A dismissal lapses once the event is edited. Records without a
-        // version (all Google dismissals of the Swift app, whose parser
-        // never read `updated`) match any version.
-        let skip = settings
-            .dismissed_events
-            .iter()
-            .any(|d| d.id == event.id && (d.last_modified.is_none() || d.last_modified == event.last_modified))
-            || event.is_all_day
-            || (link_required && event.meeting_link.is_none())
-            || event.status == EventStatus::Canceled
-            || match event.participation {
-                AttendeeStatus::Declined => true,
-                AttendeeStatus::Pending => skipped_as_next(settings.show_pending_events),
-                AttendeeStatus::Tentative => skipped_as_next(settings.show_tentative_events),
-                _ => false,
-            }
-            || (visibility == OngoingEventVisibility::HideImmediateAfter && event.start < now)
+        let skip = (visibility == OngoingEventVisibility::HideImmediateAfter && event.start < now)
             || (visibility == OngoingEventVisibility::ShowTenMinAfter && now >= event.start + HANDOFF);
         if skip {
             continue;
@@ -87,6 +66,78 @@ pub fn next_event<'a, Tz: TimeZone>(events: &'a [Event], settings: &Settings, no
         }
     }
     selected
+}
+
+/// Whether an event may be "the next meeting" at all, whatever the time:
+/// not dismissed, all-day, canceled, declined, hidden by its response, a
+/// personal event (when those are hidden) or linkless (when links are required).
+fn can_be_next(event: &Event, settings: &Settings) -> bool {
+    let include_personal = settings.personal_events_appearance == PastEventsAppearance::ShowActive;
+    let link_required = matches!(
+        settings.non_all_day_events,
+        NonAllDayEventsAppearance::ShowInactiveWithoutMeetingLink | NonAllDayEventsAppearance::HideWithoutMeetingLink
+    );
+    // A dismissal lapses once the event is edited. Records without a
+    // version (all Google dismissals of the Swift app, whose parser
+    // never read `updated`) match any version.
+    let dismissed = settings
+        .dismissed_events
+        .iter()
+        .any(|d| d.id == event.id && (d.last_modified.is_none() || d.last_modified == event.last_modified));
+    let skipped_response = match event.participation {
+        AttendeeStatus::Declined => true,
+        AttendeeStatus::Pending => skipped_as_next(settings.show_pending_events),
+        AttendeeStatus::Tentative => skipped_as_next(settings.show_tentative_events),
+        _ => false,
+    };
+    (include_personal || !event.attendees.is_empty())
+        && !dismissed
+        && !event.is_all_day
+        && !(link_required && event.meeting_link.is_none())
+        && event.status != EventStatus::Canceled
+        && !skipped_response
+}
+
+/// The meeting that follows `shown` back to back — starting at most
+/// `settings.back_to_back_minutes` after `shown` ends, or overlapping it —
+/// under the same rules as [`next_event`]. Drives the "↳" in the status bar.
+pub fn right_after<'a>(shown: &Event, events: &'a [Event], settings: &Settings) -> Option<&'a Event> {
+    if settings.back_to_back_minutes == 0 {
+        return None;
+    }
+    let latest_start = shown.end + Duration::minutes(i64::from(settings.back_to_back_minutes));
+    events
+        .iter()
+        .filter(|e| e.id != shown.id && e.start > shown.start && e.start <= latest_start)
+        .filter(|e| can_be_next(e, settings))
+        .min_by_key(|e| e.start)
+}
+
+/// What the status bar's "then" arrow points at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Then<'a> {
+    /// `next` follows the shown meeting back to back ([`right_after`]).
+    AfterEvent { shown: &'a Event, next: &'a Event },
+    /// You are on a call that is not on the calendar, and `next` — the
+    /// meeting the status bar shows — starts within the back-to-back window.
+    AfterCall { next: &'a Event },
+}
+
+/// The arrow's target, if any. `on_unscheduled_call`: a call is on that is
+/// not the shown meeting.
+pub fn then_event<'a>(
+    shown: Option<&'a Event>,
+    events: &'a [Event],
+    on_unscheduled_call: bool,
+    settings: &Settings,
+    now: Instant,
+) -> Option<Then<'a>> {
+    let shown = shown?;
+    let window = Duration::minutes(i64::from(settings.back_to_back_minutes));
+    if settings.back_to_back_minutes > 0 && on_unscheduled_call && shown.start > now && shown.start <= now + window {
+        return Some(Then::AfterCall { next: shown });
+    }
+    right_after(shown, events, settings).map(|next| Then::AfterEvent { shown, next })
 }
 
 #[cfg(test)]
@@ -341,5 +392,66 @@ mod tests {
         let before = range(ShowEventsForPeriod::Today, "2026-10-18T20:59:59Z", &Kyiv2026);
         let after = range(ShowEventsForPeriod::Today, "2026-10-18T21:00:00Z", &Kyiv2026);
         assert_eq!(before.1, after.0);
+    }
+
+    #[test]
+    fn right_after_finds_back_to_back_meetings_only() {
+        let settings = with(base(), |s| s.back_to_back_minutes = 15);
+        let shown = ev("shown", 300); // 5m from now, an hour long
+        let after = |gap_minutes: i64, id: &str| ev(id, 300 + 3600 + gap_minutes * 60);
+        let pick_after = |events: &[Event]| right_after(&shown, events, &settings).map(|e| e.id.clone());
+
+        assert_eq!(pick_after(&[shown.clone(), after(3, "near")]), Some("near".into()));
+        assert_eq!(pick_after(&[shown.clone(), after(15, "edge")]), Some("edge".into()));
+        assert_eq!(pick_after(&[shown.clone(), after(16, "far")]), None);
+        assert_eq!(pick_after(&[shown.clone(), after(-10, "overlap")]), Some("overlap".into()));
+        assert_eq!(pick_after(&[shown.clone(), after(10, "second"), after(2, "first")]), Some("first".into()));
+        // Never the shown event itself, nor one that starts before it.
+        assert_eq!(pick_after(&[shown.clone(), ev("earlier", 0)]), None);
+    }
+
+    #[test]
+    fn right_after_uses_the_next_event_rules_and_can_be_off() {
+        let shown = ev("shown", 300);
+        let mut declined = ev("declined", 300 + 3600);
+        declined.participation = AttendeeStatus::Declined;
+        let dismissed = ev("dismissed", 300 + 3600);
+        let settings = with(base(), |s| {
+            s.back_to_back_minutes = 15;
+            s.dismissed_events.push(ProcessedEvent { id: "dismissed".into(), last_modified: None, event_end: at(0) });
+        });
+        assert_eq!(right_after(&shown, &[declined, dismissed.clone()], &settings), None);
+
+        let off = with(base(), |s| s.back_to_back_minutes = 0);
+        assert_eq!(right_after(&shown, &[dismissed], &off), None);
+    }
+
+    #[test]
+    fn then_points_past_an_unscheduled_call_to_a_meeting_starting_soon() {
+        let settings = with(base(), |s| s.back_to_back_minutes = 15);
+        let soon = ev("soon", 10 * 60);
+        let later = ev("later", 40 * 60);
+        let pick = |shown: &Event, on_call: bool| match then_event(Some(shown), std::slice::from_ref(shown), on_call, &settings, now()) {
+            Some(Then::AfterCall { next }) => Some(next.id.clone()),
+            _ => None,
+        };
+        assert_eq!(pick(&soon, true), Some("soon".into()));
+        assert_eq!(pick(&soon, false), None, "no call, nothing to come after");
+        assert_eq!(pick(&later, true), None, "outside the window");
+
+        let started = ev("started", -60);
+        assert_eq!(pick(&started, true), None, "already on: the call is beside it, not before it");
+        let off = with(base(), |s| s.back_to_back_minutes = 0);
+        assert_eq!(then_event(Some(&soon), std::slice::from_ref(&soon), true, &off, now()), None);
+    }
+
+    #[test]
+    fn then_falls_back_to_the_meeting_right_after() {
+        let settings = with(base(), |s| s.back_to_back_minutes = 15);
+        let shown = ev("shown", 300);
+        let next = ev("next", 300 + 3600 + 120);
+        let events = [shown.clone(), next.clone()];
+        assert_eq!(then_event(Some(&events[0]), &events, false, &settings, now()), Some(Then::AfterEvent { shown: &events[0], next: &events[1] }));
+        assert_eq!(then_event(None, &events, true, &settings, now()), None);
     }
 }

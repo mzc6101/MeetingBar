@@ -20,8 +20,12 @@ use std::fmt::Display;
 
 use chrono::{Days, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
 
+use crate::activity::Activity;
 use crate::links::MeetingService;
 use crate::model::{Event, Instant, ProviderHealth, Rgb};
+use crate::presentation::{hides_meeting_title, shorten_title};
+use crate::selection::Then;
+use crate::timefmt::duration_abbrev;
 use crate::settings::{Bookmark, EventTitleFormat, Provider, Settings, Shortcut, ShowEventsForPeriod};
 
 pub use summary::MeetingSummary;
@@ -40,6 +44,10 @@ pub struct MenuInput<'a> {
     pub now: Instant,
     /// Whether Fantastical is installed ("Open in Fantastical").
     pub fantastical_installed: bool,
+    /// Call and Granola state, for the Granola row.
+    pub activity: Activity,
+    /// Whether Granola is installed.
+    pub granola_installed: bool,
 }
 
 /// What a menu row does when chosen. Events are referenced by id.
@@ -84,6 +92,9 @@ pub enum MenuAction {
     OpenBookmark(Bookmark),
     /// Open a URL in the default browser (an event's calendar URL).
     OpenUrl(String),
+    /// Start a Granola note with transcription.
+    RecordWithGranola,
+    OpenGranola,
 }
 
 /// A menu entry, rendered top to bottom.
@@ -333,6 +344,7 @@ where
             items.push(Row::action(title, MenuAction::JoinNextMeeting).into());
             items.extend(self.alternate_links_row(event).map(MenuItem::from));
         }
+        items.extend(self.granola_row().map(MenuItem::from));
 
         items.push(
             Row {
@@ -368,6 +380,72 @@ where
         items.push(Row::submenu("Quick Actions", quick.into_iter().map(MenuItem::from).collect()).into());
         items
     }
+}
+
+impl<Tz: TimeZone> Ctx<'_, Tz>
+where
+    Tz::Offset: Display,
+{
+    /// "Record with Granola" while in a call or a meeting that is on, or
+    /// "Recording in Granola" while it records (however that started).
+    fn granola_row(&self) -> Option<Row> {
+        let input = self.input;
+        if !input.granola_installed {
+            return None;
+        }
+        if input.activity.recording {
+            return Some(Row {
+                icon: Some(Icon::Dot(RECORDING_RED)),
+                tooltip: Some("Open Granola".into()),
+                ..Row::action("Recording in Granola — Open notes", MenuAction::OpenGranola)
+            });
+        }
+        let meeting_on = input.next_event.is_some_and(|e| e.start - Duration::minutes(5) <= input.now && input.now < e.end);
+        (input.activity.call.is_some() || meeting_on).then(|| Row::action("Record with Granola", MenuAction::RecordWithGranola))
+    }
+}
+
+/// The red of the recording dot.
+pub const RECORDING_RED: Rgb = Rgb(0xEE, 0x3B, 0x33);
+
+/// The small menu the status bar's "↳" opens: the meeting that comes next
+/// (after the shown one, or after your unscheduled call), how soon it
+/// starts, and how it joins.
+pub fn following_menu<Tz: TimeZone>(input: &MenuInput, then: Then, tz: &Tz) -> Vec<MenuItem>
+where
+    Tz::Offset: Display,
+{
+    let cx = Ctx { input, tz, today: input.now.with_timezone(tz).date_naive() };
+    let name = |e: &Event| {
+        if hides_meeting_title(input.settings) { "this meeting".to_string() } else { shorten_title(&e.title, 40) }
+    };
+    let (heading, following) = match then {
+        Then::AfterEvent { shown, next } => (format!("Right after {}", name(shown)), next),
+        Then::AfterCall { next } => ("After this call".to_string(), next),
+    };
+    let header = Row { style: Style { section_header: true, ..Style::default() }, ..Row::info(heading) };
+    let mut items: Vec<MenuItem> = vec![header.into()];
+    items.extend(cx.event_row(following));
+
+    let when = if following.start <= input.now {
+        "now".to_string()
+    } else {
+        format!("in {}", duration_abbrev(input.now - Duration::seconds(60), following.start))
+    };
+    let detail = match then {
+        Then::AfterEvent { shown, .. } => match (following.start - shown.end).num_minutes() {
+            m if m < 0 => format!("{when} · overlaps by {} min", -m),
+            0 => format!("{when} · starts as this one ends"),
+            m => format!("{when} · starts {m} min after this one ends"),
+        },
+        Then::AfterCall { .. } => when,
+    };
+    items.push(Row { style: Style { secondary: true, ..Style::default() }, ..Row::info(detail) }.into());
+    if following.meeting_link.is_some() {
+        items.push(MenuItem::Separator);
+        items.push(Row::action(format!("Join {}", name(following)), MenuAction::JoinEvent { event_id: following.id.clone() }).into());
+    }
+    items
 }
 
 /// Inline under a bold header for up to three bookmarks, else a submenu.

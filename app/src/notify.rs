@@ -12,7 +12,7 @@ use objc2::Message;
 use objc2_app_kit::{NSAlert, NSApplication};
 use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSSet, NSString};
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationAction, UNNotificationActionOptions,
+    UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationAction, UNNotificationActionOptions,
     UNNotificationCategory, UNNotificationCategoryOptions, UNNotificationDefaultActionIdentifier,
     UNNotificationInterruptionLevel, UNNotificationRequest, UNNotificationResponse, UNNotificationSound,
     UNTimeIntervalNotificationTrigger, UNUserNotificationCenter,
@@ -27,6 +27,7 @@ use crate::delegate::Delegate;
 use crate::util::{ns, on_main};
 
 const PLAN_PREFIX: &str = "mb-plan-";
+const SNOOZE_PREFIX: &str = "mb-snooze-";
 const EVENT_CATEGORY: &str = "EVENT";
 const SNOOZE_CATEGORY: &str = "SNOOZE_EVENT";
 const JOIN_ACTION: &str = "JOIN_ACTION";
@@ -105,10 +106,26 @@ impl Notifier {
         self.scheduled.clear();
     }
 
+    /// Removes delivered meeting reminders (plans and snoozes) once no
+    /// meeting is left; one-off messages ("No upcoming meetings") stay.
     pub fn clear_delivered(&self) {
-        if let Some(center) = center() {
-            center.removeAllDeliveredNotifications();
-        }
+        let Some(center) = center() else { return };
+        let center2 = center.clone();
+        let handler = RcBlock::new(move |delivered: std::ptr::NonNull<NSArray<UNNotification>>| {
+            let delivered = unsafe { delivered.as_ref() };
+            let ids: Vec<Retained<NSString>> = delivered
+                .iter()
+                .map(|n| n.request().identifier())
+                .filter(|id| {
+                    let id = id.to_string();
+                    id.starts_with(PLAN_PREFIX) || id.starts_with(SNOOZE_PREFIX)
+                })
+                .collect();
+            if !ids.is_empty() {
+                center2.removeDeliveredNotificationsWithIdentifiers(&NSArray::from_retained_slice(&ids));
+            }
+        });
+        center.getDeliveredNotificationsWithCompletionHandler(&handler);
     }
 }
 
@@ -228,7 +245,7 @@ pub fn handle_response(app: &mut App, action: &str, event_id: Option<&str>) {
         let delay = notify_plan::snooze_delay(event.start, snooze, Utc::now());
         add(
             &center,
-            &format!("mb-snooze-{event_id}"),
+            &format!("{SNOOZE_PREFIX}{event_id}"),
             notify_plan::notification_title(&event, &app.settings),
             notify_plan::SNOOZED_BODY,
             Some(SNOOZE_CATEGORY),

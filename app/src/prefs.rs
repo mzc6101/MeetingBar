@@ -631,6 +631,19 @@ fn appearance(b: &mut Builder, app: &App) -> Vec<Retained<NSView>> {
         )],
     ));
 
+    rows.push(b.checkbox("Show call status: camera, mic and Granola recording", s.show_call_status, |app, on| {
+        app.settings.show_call_status = on;
+        app.settings_changed();
+    }));
+    rows.push(row(b.mtm,
+        "Back-to-back meetings:",
+        vec![b.choice(
+            &[(0, "off"), (5, "↳ when the next starts within 5 min"), (10, "↳ within 10 min"), (15, "↳ within 15 min"), (30, "↳ within 30 min")],
+            if [0, 5, 10, 15, 30].contains(&s.back_to_back_minutes) { s.back_to_back_minutes } else { 15 },
+            |s, v| s.back_to_back_minutes = v,
+            false,
+        )],
+    ));
     rows.push(header(b.mtm, "Menu"));
     rows.push(row(b.mtm, 
         "Shorten event titles to:",
@@ -982,6 +995,38 @@ fn add_browser() {
 fn advanced(b: &mut Builder, app: &App) -> Vec<Retained<NSView>> {
     let s = &app.settings;
     let mut rows = vec![note(b.mtm, "These settings are intended for advanced users.")];
+
+    rows.push(header(b.mtm, "Google Meet extension"));
+    rows.push(note(
+        b.mtm,
+        "Shows when you are muted or your camera is off in Meet. In Cra or Chrome: Extensions → Developer mode → Load unpacked, then choose this folder.",
+    ));
+    rows.push(b.button("Show Extension Folder", |_| {
+        if let Some(dir) = crate::meet::extension_dir() {
+            crate::util::open_url(&format!("file://{}", dir.display()).replace(' ', "%20"));
+        }
+    }));
+    rows.push(header(b.mtm, "Mute in other call apps"));
+    rows.push(note(
+        b.mtm,
+        if crate::axmute::trusted() {
+            "On. During a call in an app other than a browser, MeetingBar reads that app's mute button, when the app shows one. Nothing else in the app is kept."
+        } else {
+            "Off. To show when you are muted in call apps other than Google Meet, MeetingBar needs Accessibility access to read the app's mute button during a call."
+        },
+    ));
+    if !crate::axmute::trusted() {
+        rows.push(b.button("Allow Accessibility Access…", |_| {
+            crate::axmute::request_access();
+            crate::util::open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+        }));
+    }
+    rows.push(note(b.mtm, "Each change of call status is logged on this Mac, with what MeetingBar saw, to trace a wrong status."));
+    rows.push(b.button("Show Call Status Log", |_| {
+        if let Some(log) = crate::calllog::path().filter(|p| p.exists()) {
+            crate::util::open_url(&format!("file://{}", log.display()).replace(' ', "%20"));
+        }
+    }));
 
     rows.push(header(b.mtm, "AppleScript Hooks"));
     rows.push(b.checkbox("Run AppleScript when joining a meeting", s.run_join_event_script, |app, on| {

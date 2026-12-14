@@ -17,11 +17,22 @@ cargo build --release -p meetingbar
 
 rm -rf "$stage"
 mkdir -p "$stage/Contents/MacOS" "$stage/Contents/Resources"
-cp target/release/MeetingBar "$stage/Contents/MacOS/MeetingBar"
+cp target/release/MeetingBar target/release/meetingbar-meet-host "$stage/Contents/MacOS/"
 sed "s/__VERSION__/$version/g" app/bundle/Info.plist > "$stage/Contents/Info.plist"
 cp -R app/assets/icons "$stage/Contents/Resources/icons"
+cp -R extension/meet "$stage/Contents/Resources/meet-extension"
 iconutil -c icns app/assets/AppIcon.iconset -o "$stage/Contents/Resources/AppIcon.icns"
-codesign --force --sign - --timestamp=none "$stage"
+# Sign with the local identity when it exists (scripts/make-signing-identity.sh),
+# so macOS permissions such as Accessibility survive rebuilds; else ad hoc.
+keychain="$root/secrets/signing.keychain-db"
+if [ -f "$keychain" ] && [ -f "$root/secrets/signing-password" ]; then
+  security unlock-keychain -p "$(cat "$root/secrets/signing-password")" "$keychain"
+  sign=(codesign --force --timestamp=none --sign "MeetingBar Local Signing" --keychain "$keychain")
+else
+  sign=(codesign --force --timestamp=none --sign -)
+fi
+"${sign[@]}" "$stage/Contents/MacOS/meetingbar-meet-host"
+"${sign[@]}" "$stage"
 
 pkill -x MeetingBar 2>/dev/null && sleep 1 || true
 rm -rf "$dest"

@@ -297,6 +297,14 @@ pub struct Settings {
     pub show_event_details: bool,
     pub show_meeting_service_icon: bool,
     pub show_event_calendar_color: bool,
+    /// Show the call glyph (camera, mic, Granola recording) in the status bar.
+    pub show_call_status: bool,
+    /// "↳" when the next meeting starts within this many minutes of the shown
+    /// one ending; 0 turns it off.
+    pub back_to_back_minutes: u32,
+    /// MeetingBar asked once for Accessibility access (to read call apps'
+    /// mute buttons); it does not ask again.
+    pub asked_for_accessibility: bool,
     pub show_event_end_time: bool,
     pub time_format: TimeFormat,
 
@@ -374,6 +382,9 @@ impl Default for Settings {
             show_event_details: false,
             show_meeting_service_icon: true,
             show_event_calendar_color: true,
+            show_call_status: true,
+            back_to_back_minutes: 15,
+            asked_for_accessibility: false,
             show_event_end_time: true,
             time_format: TimeFormat::Military,
 

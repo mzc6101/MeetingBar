@@ -2,6 +2,7 @@
 
 use chrono::Duration;
 
+use crate::activity::Activity;
 use crate::links::MeetingService;
 use crate::model::{AttendeeStatus, Event, Instant, ProviderHealth};
 use crate::settings::{EventTimeFormat, EventTitleFormat, EventTitleIconFormat, ParticipationAppearance, Settings};
@@ -27,9 +28,9 @@ pub enum StatusBarIcon {
     AppIcon,
     /// Plain calendar glyph (next event beyond the threshold).
     Calendar,
-    /// "No upcoming events": rendered as a small dot (this fork's change;
+    /// "No upcoming events": a filled check circle (this fork's change;
     /// the Swift app showed a calendar-checkmark).
-    Dot,
+    AllClear,
     /// Provider needs attention.
     Warning,
     MeetingService(Option<MeetingService>),
@@ -61,6 +62,10 @@ pub struct StatusBarPresentation {
     pub icon: StatusBarIcon,
     pub layout: TitleLayout,
     pub title_style: TitleStyle,
+    /// Call and Granola state, drawn in place of the icon when active.
+    pub activity: Activity,
+    /// "↳": another meeting follows the shown one back to back.
+    pub then_arrow: bool,
 }
 
 /// The title format in force. The legacy `hide_meeting_title` flag means
@@ -162,7 +167,7 @@ fn title_style(event: &Event, layout: TitleLayout, settings: &Settings) -> Title
 /// | mode           | AppIcon format | other formats                  |
 /// |----------------|----------------|--------------------------------|
 /// | Idle           | app icon       | app icon                       |
-/// | NoUpcoming     | app icon       | dot                            |
+/// | NoUpcoming     | app icon       | check circle                   |
 /// | Attention      | warning        | warning                        |
 /// | AfterThreshold | app icon       | calendar                       |
 /// | NextEvent      | app icon       | none / calendar / meeting service per format |
@@ -173,7 +178,7 @@ fn icon(mode: TitleMode, next: Option<&Event>, settings: &Settings) -> StatusBar
         TitleMode::Idle => StatusBarIcon::AppIcon,
         TitleMode::Attention => StatusBarIcon::Warning,
         TitleMode::NoUpcoming if app_icon_format => StatusBarIcon::AppIcon,
-        TitleMode::NoUpcoming => StatusBarIcon::Dot,
+        TitleMode::NoUpcoming => StatusBarIcon::AllClear,
         TitleMode::AfterThreshold if app_icon_format => StatusBarIcon::AppIcon,
         TitleMode::AfterThreshold => StatusBarIcon::Calendar,
         TitleMode::NextEvent => match format {
@@ -204,10 +209,30 @@ pub fn status_bar_presentation(next: Option<&Event>, settings: &Settings, health
                 icon,
                 layout,
                 title_style: title_style(event, layout, settings),
+                activity: Activity::default(),
+                then_arrow: false,
             }
         }
-        _ => StatusBarPresentation { mode, title: String::new(), time: String::new(), tooltip: None, icon, layout: TitleLayout::None, title_style: TitleStyle::Normal },
+        _ => StatusBarPresentation {
+            mode,
+            title: String::new(),
+            time: String::new(),
+            tooltip: None,
+            icon,
+            layout: TitleLayout::None,
+            title_style: TitleStyle::Normal,
+            activity: Activity::default(),
+            then_arrow: false,
+        },
     }
+}
+
+/// Adds what you are doing (unless call status is off) and the "↳", which
+/// only accompanies a shown meeting.
+pub fn with_activity(mut p: StatusBarPresentation, activity: Activity, followed: bool, settings: &Settings) -> StatusBarPresentation {
+    p.activity = if settings.show_call_status { activity } else { Activity::default() };
+    p.then_arrow = followed && p.mode == TitleMode::NextEvent;
+    p
 }
 
 #[cfg(test)]
@@ -331,7 +356,7 @@ mod tests {
     fn no_upcoming_is_a_dot_unless_the_app_icon_format() {
         assert_eq!(icon_for(TitleMode::NoUpcoming, EventTitleIconFormat::AppIcon, None), StatusBarIcon::AppIcon);
         for format in [EventTitleIconFormat::Calendar, EventTitleIconFormat::EventType, EventTitleIconFormat::None] {
-            assert_eq!(icon_for(TitleMode::NoUpcoming, format, None), StatusBarIcon::Dot, "{format:?}");
+            assert_eq!(icon_for(TitleMode::NoUpcoming, format, None), StatusBarIcon::AllClear, "{format:?}");
         }
     }
 
@@ -496,7 +521,7 @@ mod tests {
         assert_eq!((idle.mode, idle.title.as_str(), idle.time.as_str(), idle.tooltip, idle.layout), (TitleMode::Idle, "", "", None, TitleLayout::None));
 
         let none = present(None, &settings_with_calendar());
-        assert_eq!((none.mode, none.icon, none.title.as_str()), (TitleMode::NoUpcoming, StatusBarIcon::Dot, ""));
+        assert_eq!((none.mode, none.icon, none.title.as_str()), (TitleMode::NoUpcoming, StatusBarIcon::AllClear, ""));
 
         let far = with(threshold(true, 30), |s| s.event_title_icon_format = EventTitleIconFormat::EventType);
         let p = present(Some(&event_in("far", 3600, 1800)), &far);
@@ -519,5 +544,23 @@ mod tests {
         let hidden = with(settings_with_calendar(), |s| s.event_title_format = EventTitleFormat::Generic);
         let p = present(Some(&e), &hidden);
         assert_eq!((p.title.as_str(), p.tooltip.as_deref()), ("Meeting", Some("Meeting")));
+    }
+
+    #[test]
+    fn activity_and_then_arrow() {
+        use crate::activity::{Call, CallKind};
+        let event = sample();
+        let settings = settings_with_calendar();
+        let active = Activity { call: Some(Call { kind: CallKind::Audio, muted: None, scheduled: false }), recording: true };
+
+        let shown = with_activity(present(Some(&event), &settings), active, true, &settings);
+        assert_eq!((shown.activity, shown.then_arrow), (active, true));
+
+        // The arrow needs a shown meeting; activity shows in any mode.
+        let none = with_activity(present(None, &settings), active, true, &settings);
+        assert_eq!((none.activity, none.then_arrow), (active, false));
+
+        let off = with(settings, |s| s.show_call_status = false);
+        assert_eq!(with_activity(present(Some(&event), &off), active, false, &off).activity, Activity::default());
     }
 }

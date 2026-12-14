@@ -2,6 +2,7 @@
 //! `now`, time zone and settings) except the Google HTTP client.
 
 pub mod actions;
+pub mod activity;
 pub mod filtering;
 pub mod google;
 pub mod links;

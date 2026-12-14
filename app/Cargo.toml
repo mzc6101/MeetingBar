@@ -9,6 +9,10 @@ description = "MeetingBar: your next meeting in the macOS menu bar."
 name = "MeetingBar"
 path = "src/main.rs"
 
+[[bin]]
+name = "meetingbar-meet-host"
+path = "src/meet_host.rs"
+
 [dependencies]
 meetingbar-core = { path = "../core" }
 chrono.workspace = true

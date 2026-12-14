@@ -1,12 +1,16 @@
 //! MeetingBar: your next meeting in the macOS menu bar.
 
 mod app;
+mod axmute;
+mod calllog;
+mod callwatch;
 mod delegate;
 mod eventkit;
 mod fullscreen;
 mod google;
 mod hotkeys;
 mod login;
+mod meet;
 mod menu;
 mod notify;
 mod open;

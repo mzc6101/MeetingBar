@@ -20,16 +20,21 @@ use meetingbar_core::links::{self, create_meeting_link, opening_action, MeetingL
 use meetingbar_core::menu_model::{self, MenuAction, MenuInput};
 use meetingbar_core::model::{Calendar, Event, Instant, ProcessedEvent, ProviderHealth};
 use meetingbar_core::notify_plan::{self, NotificationKind};
-use meetingbar_core::presentation::{status_bar_presentation, toggle_meeting_title};
-use meetingbar_core::selection::{fetch_range, next_event};
+use meetingbar_core::activity::{self, Activity, MeetCall, Signals};
+use meetingbar_core::presentation::{status_bar_presentation, toggle_meeting_title, with_activity};
+use meetingbar_core::selection::{fetch_range, next_event, then_event};
 use meetingbar_core::settings::{Provider, Settings};
 
 use crate::delegate::Delegate;
 use crate::statusbar::StatusBar;
-use crate::{eventkit, fullscreen, google, hotkeys, menu, notify, open, prefs, scripts, store, util};
+use crate::{callwatch, eventkit, fullscreen, google, hotkeys, menu, notify, open, prefs, scripts, store, util};
 
 /// Swift refreshes every 3 minutes, plus on wake, settings changes and demand.
 const REFRESH_INTERVAL_SECS: i64 = 180;
+/// A Meet report not repeated for this long is dropped: the extension re-sends
+/// every 20 s during a call (hidden tabs may slow that to once a minute), so
+/// longer silence means the host went away.
+const MEET_REPORT_TTL_SECS: i64 = 150;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -91,6 +96,20 @@ pub struct App {
     hotkeys: hotkeys::Hotkeys,
     pub prefs: Option<prefs::Prefs>,
     fullscreen: Vec<fullscreen::Fullscreen>,
+    /// Microphone, camera and Meet state, and what they add up to.
+    call_watch: callwatch::CallWatch,
+    signals: Signals,
+    /// Reads the call app's mute control (Accessibility).
+    mute_watch: crate::axmute::MuteWatch,
+    /// The app the call is in, whose mute control is read, and what the
+    /// reader last saw there (for the call-status log).
+    mute_app: Option<String>,
+    mute_detail: String,
+    /// When each app started both capturing and playing audio.
+    two_way_since: std::collections::HashMap<String, Instant>,
+    /// When the Meet extension last reported; it re-sends every 20 s in a call.
+    meet_seen: Option<Instant>,
+    activity: Activity,
 }
 
 impl App {
@@ -117,12 +136,28 @@ impl App {
             hotkeys,
             prefs: None,
             fullscreen: Vec::new(),
+            call_watch: callwatch::CallWatch::start(|| with_app(|app| app.calls_changed())),
+            signals: Signals::default(),
+            two_way_since: Default::default(),
+            mute_watch: crate::axmute::MuteWatch::start(|muted, detail| with_app(move |app| app.app_mute_changed(muted, detail))),
+            mute_app: None,
+            mute_detail: String::new(),
+            meet_seen: None,
+            activity: Activity::default(),
         }
     }
 
     pub fn start(&mut self) {
         self.hotkeys.register(&self.settings.shortcuts);
-        self.update_ui();
+        crate::meet::install_host_manifests();
+        if self.settings.show_call_status && !self.settings.asked_for_accessibility && !crate::axmute::trusted() {
+            // Once: Accessibility lets MeetingBar read call apps' mute buttons.
+            self.settings.asked_for_accessibility = true;
+            store::save_settings(&self.settings);
+            crate::axmute::request_access();
+        }
+        self.calls_changed();
+        self.update_ui(); // the first draw, even when no call changed anything
         self.refresh();
         if !self.settings.onboarding_completed || !self.settings.has_selected_calendars() {
             self.show_preferences();
@@ -228,6 +263,12 @@ impl App {
         if self.last_refresh.is_none_or(|t| (now - t).num_seconds() >= REFRESH_INTERVAL_SECS) {
             self.refresh();
         }
+        let meet_stale = self.meet_seen.is_some_and(|t| (now - t).num_seconds() > MEET_REPORT_TTL_SECS);
+        if self.signals.meet.is_some() && meet_stale {
+            // The host went away without saying so (killed, browser crash).
+            self.signals.meet = None;
+            self.update_ui();
+        }
         if self.last_minute != Some(minute) {
             self.last_minute = Some(minute);
             self.update_ui();
@@ -246,8 +287,17 @@ impl App {
         let now = Self::now();
         let visible = self.visible_events();
         let next = next_event(&visible, &self.settings, now, &Local);
-        let presentation = status_bar_presentation(next, &self.settings, &self.health, now);
-        self.status.render(&presentation, self.mtm);
+        self.watch_call_app();
+        let activity = activity::activity(&self.signals, next, now);
+        if activity != self.activity {
+            crate::calllog::record(&activity, &self.signals, &self.mute_line());
+        }
+        self.activity = activity;
+        let followed = then_event(next, &visible, self.on_unscheduled_call(), &self.settings, now).is_some();
+        let presentation =
+            with_activity(status_bar_presentation(next, &self.settings, &self.health, now), self.activity, followed, &self.settings);
+        let meeting_on = next.is_some_and(|e| e.start - chrono::Duration::minutes(5) <= now && now < e.end);
+        self.status.render(&presentation, meeting_on, self.mtm);
 
         let plans = notify_plan::plan(&visible, &self.settings, now);
         self.notifier.reconcile(&plans, &visible, &self.settings, now);
@@ -293,9 +343,100 @@ impl App {
         }
     }
 
+    // MARK: - Calls
+
+    /// The microphone or camera changed: re-read them.
+    pub fn calls_changed(&mut self) {
+        let reading = self.call_watch.read();
+        let now = Self::now();
+        self.two_way_since.retain(|id, _| reading.two_way_apps.contains(id));
+        for id in &reading.two_way_apps {
+            self.two_way_since.entry(id.clone()).or_insert(now);
+        }
+        let steady_two_way_apps = reading
+            .two_way_apps
+            .iter()
+            .filter(|id| self.two_way_since.get(*id).is_some_and(|t| (now - *t).num_seconds() >= activity::STEADY_TWO_WAY_SECS))
+            .cloned()
+            .collect();
+        let signals = Signals {
+            mic_apps: reading.mic_apps,
+            two_way_apps: reading.two_way_apps,
+            steady_two_way_apps,
+            camera_on: reading.camera_on,
+            meet: self.signals.meet.clone(),
+            app_muted: self.signals.app_muted,
+        };
+        if signals != self.signals {
+            self.signals = signals;
+            self.update_ui();
+        }
+    }
+
+    /// On a call that is not the meeting the status bar shows (and call
+    /// status is on): the "then" arrow may point past it.
+    fn on_unscheduled_call(&self) -> bool {
+        self.settings.show_call_status && self.activity.call.is_some_and(|call| !call.scheduled)
+    }
+
+    /// Points the mute reader at the app the call is in (none for Meet,
+    /// which reports itself, or when there is no call).
+    fn watch_call_app(&mut self) {
+        let app = if self.settings.show_call_status { activity::call_app(&self.signals) } else { None };
+        if app == self.mute_app {
+            return;
+        }
+        let pid = app.as_deref().and_then(open::running_pid);
+        self.mute_detail = match (&app, pid) {
+            (Some(_), None) => "not running".into(),
+            _ => String::new(),
+        };
+        self.mute_app = app;
+        self.mute_watch.set_target(pid);
+        if pid.is_none() {
+            self.signals.app_muted = None;
+        }
+    }
+
+    /// The call app's mute control changed (`None`: unknown); `detail` is
+    /// what the reader saw.
+    pub fn app_mute_changed(&mut self, muted: Option<bool>, detail: String) {
+        // A late report from a call that already ended.
+        if self.mute_app.is_none() {
+            return;
+        }
+        let detail_changed = self.mute_detail != detail;
+        self.mute_detail = detail;
+        if self.signals.app_muted != muted {
+            self.signals.app_muted = muted;
+            self.update_ui();
+        } else if detail_changed {
+            crate::calllog::note(&format!("mute button: {}", self.mute_line()));
+        }
+    }
+
+    /// The call app and what its mute control showed, for the log.
+    fn mute_line(&self) -> String {
+        match &self.mute_app {
+            Some(app) if self.mute_detail.is_empty() => app.clone(),
+            Some(app) => format!("{app}: {}", self.mute_detail),
+            None => "none".into(),
+        }
+    }
+
+    /// The Meet extension reported a call (`None`: no call any more).
+    pub fn meet_changed(&mut self, meet: Option<MeetCall>) {
+        self.meet_seen = Some(Self::now());
+        if self.signals.meet != meet {
+            self.signals.meet = meet;
+            self.update_ui();
+        }
+    }
+
     // MARK: - Menu
 
-    /// Rebuilds the status menu (called by AppKit right before it opens).
+    /// Rebuilds the status menu (called by AppKit right before it opens):
+    /// just the meeting right after, when the click landed on the "↳".
     pub fn rebuild_menu(&mut self) {
         let now = Self::now();
         let visible = self.visible_events();
@@ -308,8 +449,14 @@ impl App {
             provider: self.settings.provider,
             now,
             fantastical_installed: open::app_path("com.flexibits.fantastical2.mac").is_some(),
+            activity: self.activity,
+            granola_installed: open::app_path(activity::GRANOLA_BUNDLE_ID).is_some(),
         };
-        let items = menu_model::build(&input, &Local);
+        let then = then_event(next, &visible, self.on_unscheduled_call(), &self.settings, now);
+        let items = match then {
+            Some(then) if self.status.clicked_then_arrow(self.mtm) => menu_model::following_menu(&input, then, &Local),
+            _ => menu_model::build(&input, &Local),
+        };
         self.menu_actions = menu::render(&self.status.menu, &items, &self.delegate, self.mtm);
     }
 
@@ -387,6 +534,13 @@ impl App {
             }
             MenuAction::OpenUrl(url) => {
                 util::open_url(&url);
+            }
+            // Granola's own deep link: a new note that starts transcribing.
+            MenuAction::RecordWithGranola => {
+                util::open_url("granola://new-document?creation_source=meetingbar");
+            }
+            MenuAction::OpenGranola => {
+                util::open_url("granola://");
             }
         }
     }
@@ -559,6 +713,7 @@ impl App {
     /// The system woke, the clock/time zone changed or the screen unlocked.
     pub fn system_changed(&mut self) {
         self.last_minute = None;
+        self.calls_changed(); // audio devices can change across sleep
         self.refresh();
     }
 }

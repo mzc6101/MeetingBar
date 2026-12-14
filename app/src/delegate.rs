@@ -7,8 +7,9 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{NSApplication, NSApplicationDelegate, NSMenu, NSMenuDelegate, NSMenuItem, NSWorkspace};
 use objc2_foundation::{
-    NSAppleEventDescriptor, NSAppleEventManager, NSCalendarDayChangedNotification, NSNotification, NSNotificationCenter,
-    NSObject, NSObjectProtocol, NSSystemClockDidChangeNotification, NSSystemTimeZoneDidChangeNotification, NSTimer,
+    NSAppleEventDescriptor, NSAppleEventManager, NSCalendarDayChangedNotification, NSDistributedNotificationCenter,
+    NSNotification, NSNotificationCenter, NSNotificationSuspensionBehavior, NSObject, NSObjectProtocol, NSString,
+    NSSystemClockDidChangeNotification, NSSystemTimeZoneDidChangeNotification, NSTimer,
 };
 use objc2_user_notifications::{
     UNNotification, UNNotificationPresentationOptions, UNNotificationResponse, UNUserNotificationCenter,
@@ -103,6 +104,15 @@ define_class!(
             with_app(|app| app.system_changed());
         }
 
+        /// A report from the Google Meet extension, via `meetingbar-meet-host`.
+        #[unsafe(method(meetChanged:))]
+        fn meet_changed(&self, notification: &NSNotification) {
+            let json = notification.object().and_then(|o| o.downcast::<NSString>().ok()).map(|s| s.to_string());
+            if let Some(report) = json.as_deref().and_then(meetingbar_core::activity::parse_meet_report) {
+                with_app(move |app| app.meet_changed(report));
+            }
+        }
+
         #[unsafe(method(handleGetURLEvent:withReplyEvent:))]
         fn handle_url(&self, event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
             let url = event.paramDescriptorForKeyword(DIRECT_OBJECT).and_then(|d| d.stringValue());
@@ -152,6 +162,13 @@ impl Delegate {
             ] {
                 default.addObserver_selector_name_object(self, sel!(systemChanged:), Some(name), None);
             }
+            NSDistributedNotificationCenter::defaultCenter().addObserver_selector_name_object_suspensionBehavior(
+                self,
+                sel!(meetChanged:),
+                Some(&crate::util::ns(crate::meet::NOTIFICATION)),
+                None,
+                NSNotificationSuspensionBehavior::DeliverImmediately,
+            );
             NSAppleEventManager::sharedAppleEventManager().setEventHandler_andSelector_forEventClass_andEventID(
                 self,
                 sel!(handleGetURLEvent:withReplyEvent:),

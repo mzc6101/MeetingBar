@@ -48,6 +48,7 @@ The following is an orientation map, **not** a substitute for reading the curren
 | Meeting links and opening | `core/src/links/` (detection, services, `opening.rs`), `app/src/open.rs` | Detect and rank links; decide an `OpenPlan`; the app executes it. |
 | Notifications and timed actions | `core/src/notify_plan.rs`, `actions.rs`, `app/src/notify.rs`, `fullscreen.rs`, `scripts.rs` | Deterministic plans; reconcile OS requests; fullscreen, auto-join and script actions. |
 | Status bar and menu | `core/src/presentation.rs`, `menu_model/`, `app/src/statusbar.rs`, `menu.rs` | Presentation and menu as data; AppKit rendering 1:1. |
+| Call status | `core/src/activity.rs`, `app/src/callwatch.rs`, `meet.rs`, `meet_host.rs`, `extension/meet/` | Mic/camera use and Meet reports → the call capsule and Granola state. |
 | Settings and storage | `core/src/settings.rs`, `app/src/store.rs`, `prefs.rs` | Preferences with Swift-compatible values, JSON persistence, one-time import of the Swift app's preferences, the Preferences window. |
 
 ### Architectural conventions
